@@ -1,0 +1,50 @@
+# systemd unit for openhiknvr.
+#
+# Paths below assume the layout in the README: binary in /opt/openhiknvr/bin,
+# config in /etc/openhiknvr, recordings in /var/lib/openhiknvr. Adjust them
+# here, or override without editing this file using:
+#     sudo systemctl edit openhiknvr
+
+[Unit]
+Description=openhiknvr - records Hikvision cameras and serves the playback UI
+Documentation=file:/opt/openhiknvr/README.md
+# Cameras are on the network, so wait for it to be up before the first connect.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openhiknvr
+Group=openhiknvr
+WorkingDirectory=/opt/openhiknvr
+ExecStart=/opt/openhiknvr/bin/openhiknvr -config /etc/openhiknvr/config.toml
+
+# A camera or network fault must never end recording for good.
+Restart=always
+RestartSec=5s
+
+# Logs go to the journal: journalctl -u openhiknvr -f
+StandardOutput=journal
+StandardError=journal
+
+# Thumbnail generation shells out to ffmpeg; keep it off the interactive path.
+Nice=5
+
+# Hardening. The service needs to reach the network and write only to its
+# storage directory. If something fails to start, relax these one at a time.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+# The only path it must write to. Add others here if storage_dir differs.
+ReadWritePaths=/var/lib/openhiknvr
+
+[Install]
+WantedBy=multi-user.target

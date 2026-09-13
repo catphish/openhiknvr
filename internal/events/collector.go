@@ -61,9 +61,50 @@ type openEvent struct {
 
 // detail is the JSON stored in Event.Detail.
 type detail struct {
-	Description string  `json:"description,omitempty"`
-	Posts       int     `json:"posts"`
-	Pics        []picAt `json:"pics,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Posts       int      `json:"posts"`
+	Pics        []picAt  `json:"pics,omitempty"`
+	Rects       []rectAt `json:"rects,omitempty"`
+	// Zoom is a crop of the recorded 4K frame around the best target rect.
+	Zoom string `json:"zoom,omitempty"`
+}
+
+// rectAt is a target bounding box reported by a smart rule, with the time of
+// the post it arrived on. Fractions of the frame, origin top-left.
+type rectAt struct {
+	T        int64   `json:"t"`
+	Target   string  `json:"target,omitempty"`
+	TargetID int     `json:"target_id,omitempty"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	W        float64 `json:"w"`
+	H        float64 `json:"h"`
+}
+
+// zoomEventTypes are the event types a zoomed thumbnail is generated for:
+// the ones the UI displays. Smart-rule events duplicate them.
+var zoomEventTypes = []string{"vmd", "motiondetection"}
+
+func wantsZoom(t string) bool {
+	for _, v := range zoomEventTypes {
+		if v == t {
+			return true
+		}
+	}
+	return false
+}
+
+// rects extracts the target boxes from an alert.
+func rects(a *hik.Alert, tms int64) []rectAt {
+	var out []rectAt
+	for _, r := range a.DetectionRegions {
+		if r.TargetRect == nil {
+			continue
+		}
+		out = append(out, rectAt{T: tms, Target: r.DetectionTarget, TargetID: a.TargetID,
+			X: r.TargetRect.X, Y: r.TargetRect.Y, W: r.TargetRect.Width, H: r.TargetRect.Height})
+	}
+	return out
 }
 
 // picAt is one detection picture sent by the camera, with the time of the
@@ -225,7 +266,7 @@ func (c *Collector) handleAlert(ctx context.Context, a *hik.Alert, raw []byte) {
 		return
 	}
 
-	target := a.TargetType
+	target := a.Class()
 	if !exists {
 		oe = &openEvent{
 			ev: store.Event{
@@ -235,7 +276,7 @@ func (c *Collector) handleAlert(ctx context.Context, a *hik.Alert, raw []byte) {
 				Target:  target,
 				Raw:     string(raw),
 			},
-			detail: detail{Description: a.EventDescription, Posts: 1},
+			detail: detail{Description: a.EventDescription, Posts: 1, Rects: rects(a, t.UnixMilli())},
 		}
 		oe.ev.Detail = mustJSON(oe.detail)
 		if err := c.st.InsertEvent(&oe.ev); err != nil {
@@ -261,6 +302,9 @@ func (c *Collector) handleAlert(ctx context.Context, a *hik.Alert, raw []byte) {
 			oe.expectPicture = true
 		}
 		oe.lastPostMS = t.UnixMilli()
+		if len(oe.detail.Rects) < 500 {
+			oe.detail.Rects = append(oe.detail.Rects, rects(a, t.UnixMilli())...)
+		}
 		oe.ev.Detail = mustJSON(oe.detail)
 		oe.ev.EndMS = 0
 		if err := c.st.UpdateEvent(&oe.ev); err != nil {
@@ -275,6 +319,9 @@ func (c *Collector) handleAlert(ctx context.Context, a *hik.Alert, raw []byte) {
 }
 
 func (c *Collector) closeEvent(oe *openEvent, end time.Time) {
+	if wantsZoom(oe.ev.Type) {
+		go c.generateZoom(oe.ev)
+	}
 	if oe.ev.Snapshot == "" && !oe.fetchStarted {
 		// an attached picture was expected but never arrived: grab one now so
 		// the event still has a still, even if a little late.

@@ -15,7 +15,11 @@ min_free_gib = 20
 retention_days = 0
 
 [[camera]]
-name = "front"                  # used in paths and the UI; [a-z0-9_-] only
+name = "front"                  # permanent identifier: keys the database,
+                                # names the directories on disk and appears in
+                                # links, so never change it once recording has
+                                # started. [a-z0-9_-] only.
+display_name = "Front drive"    # shown in the UI; change this freely
 host = "192.168.1.64"           # IP or hostname
 user = "admin"
 pass = "secret"
@@ -28,3 +32,7 @@ pass = "secret"
 # record_audio = true
 # snapshot_width = 1920   # size of the JPEG the camera is asked for on each event
 # snapshot_height = 1080  # (0/0 = native resolution)
+# osd_mask = "0,0,0.45,0.15"  # frame region ignored when locating motion for
+#                             # zoomed thumbnails: the burned-in timestamp
+#                             # changes every second and looks like motion.
+#                             # "none" disables masking.

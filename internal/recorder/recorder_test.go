@@ -150,26 +150,72 @@ func TestSegmenterAudio(t *testing.T) {
 	}
 }
 
+// A real system-clock step must be absorbed, and promptly.
 func TestClockMapStep(t *testing.T) {
 	m := &clockMap{name: "t", rate: 90000}
 	base := time.Date(2026, 9, 12, 22, 0, 0, 0, time.UTC)
 	step := time.Duration(0)
+	const fps = 25
+	stepAt := 150 * fps
 	var w time.Time
-	for i := 0; i < 25*200; i++ { // 200 s
-		if i == 25*150 {
-			step = 61 * time.Second // system clock corrected forward
+	for i := 0; i < 400*fps; i++ {
+		if i == stepAt {
+			step = 61 * time.Second // NTP corrects the machine's clock
 		}
-		nominal := base.Add(time.Duration(i) * 40 * time.Millisecond)
+		nominal := base.Add(time.Duration(i) * time.Second / fps)
 		arrival := nominal.Add(100 * time.Millisecond).Add(step)
 		w = m.wall(int64(i)*3600, arrival)
-		if i == 25*150+jumpSamples+2 {
-			if d := w.Sub(nominal.Add(step)); d > 200*time.Millisecond || d < -200*time.Millisecond {
-				t.Fatalf("not re-anchored after step: off by %v", d)
+
+		// two windows after the step, the mapping must have caught up
+		if i == stepAt+int(2*clockWindow.Seconds())*fps {
+			if d := w.Sub(nominal.Add(step)); d > 300*time.Millisecond || d < -300*time.Millisecond {
+				t.Fatalf("still %v out two windows after a clock step", d)
 			}
 		}
 	}
-	if d := w.Sub(base.Add(199999 * time.Millisecond * 40 / 40).Add(step)); d > time.Second || d < -time.Second {
-		t.Fatalf("end mapping off by %v", d)
+}
+
+// Network jitter must not move the anchor: a delayed burst of frames raises
+// the skew, but the minimum over a window is unaffected, so the mapping
+// should stay put instead of oscillating.
+func TestClockMapIgnoresJitter(t *testing.T) {
+	m := &clockMap{name: "t", rate: 90000}
+	base := time.Date(2026, 9, 12, 22, 0, 0, 0, time.UTC)
+	const fps = 25
+	var worst, warmup time.Duration
+	const settled = 15 * fps // generous: the first correction lands well before this
+	var prevArrival time.Time
+	for i := 0; i < 300*fps; i++ {
+		nominal := base.Add(time.Duration(i) * time.Second / fps)
+		// The session opens on a delayed frame, and every few seconds a burst
+		// arrives up to 3s late. Arrivals stay monotonic, as TCP delivery is.
+		lag := 100 * time.Millisecond
+		if (i/fps)%7 == 0 {
+			lag += time.Duration(2500+i%500) * time.Millisecond
+		}
+		arrival := nominal.Add(lag)
+		if arrival.Before(prevArrival) {
+			arrival = prevArrival
+		}
+		prevArrival = arrival
+		w := m.wall(int64(i)*3600, arrival)
+		d := w.Sub(nominal.Add(100 * time.Millisecond))
+		if d < 0 {
+			d = -d
+		}
+		if i < settled {
+			if d > warmup {
+				warmup = d
+			}
+		} else if d > worst {
+			worst = d
+		}
+	}
+	if warmup > 3*time.Second {
+		t.Errorf("warm-up error %v is larger than the delayed first frame", warmup)
+	}
+	if worst > 200*time.Millisecond {
+		t.Errorf("jitter moved the mapping by %v; it should be ignored", worst)
 	}
 }
 

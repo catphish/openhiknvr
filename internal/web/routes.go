@@ -39,7 +39,18 @@ func (s *Server) routes() {
 		w.Write([]byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"))
 	})
 	s.mux.Handle("GET /snapshots/", http.StripPrefix("/snapshots/", http.FileServer(http.Dir(filepath.Join(s.cfg.StorageDir, "snapshots")))))
-	s.mux.Handle("GET /", http.FileServerFS(s.webFS()))
+	s.mux.Handle("GET /", noCache(http.FileServerFS(s.webFS())))
+}
+
+// noCache makes the browser revalidate the UI on every load. The interface is
+// a set of ES modules that import one another, so a stale copy of any single
+// file breaks the whole page; recordings and snapshots never change once
+// written and stay cacheable.
+func noCache(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
 }
 
 // webFS serves the UI from disk when web_dir is configured (development),
@@ -53,7 +64,9 @@ func (s *Server) webFS() fs.FS {
 }
 
 type cameraInfo struct {
+	// Name identifies the camera in queries and links; Display is the label.
 	Name     string `json:"name"`
+	Display  string `json:"display"`
 	Recorder any    `json:"recorder"`
 	Events   any    `json:"events"`
 }
@@ -61,7 +74,12 @@ type cameraInfo struct {
 func (s *Server) handleCameras(w http.ResponseWriter, r *http.Request) {
 	out := []cameraInfo{}
 	for _, cam := range s.cfg.Cameras {
-		out = append(out, cameraInfo{Name: cam.Name, Recorder: s.recorders[cam.Name].Status, Events: s.collectors[cam.Name].Status})
+		out = append(out, cameraInfo{
+			Name:     cam.Name,
+			Display:  cam.DisplayName,
+			Recorder: s.recorders[cam.Name].Status,
+			Events:   s.collectors[cam.Name].Status,
+		})
 	}
 	writeJSON(w, out)
 }

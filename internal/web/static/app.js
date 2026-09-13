@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { Player } from './player.js';
 import { Timeline, eventColor } from './timeline.js';
 import { AudioPlayer } from './audio.js';
+import { VideoZoom } from './videozoom.js';
 
 const $ = (id) => document.getElementById(id);
 const fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -16,12 +17,21 @@ const state = {
   filter: '',
   playhead: null,
   currentEventId: null,
+  steppedEventId: null,   // the event we last navigated to, for n/p stepping
+  allCams: false,   // timeline shows every camera, not just the selected one
+  camFilter: '',    // event pane: '' for every camera, or one camera name
 };
 
 const video = $('video');
-const timeline = new Timeline($('timeline'), { onSeek: (ms) => seekTo(ms), onHover: showTooltip });
+const timeline = new Timeline($('timeline'), {
+  onSeek: async (ms, camera) => {
+    if (camera && camera !== state.camera) await selectCamera(camera, { keepPosition: false });
+    await seekTo(ms);
+  },
+  onHover: showTooltip,
+});
 const player = new Player(video, {
-  onTime: (ms) => { state.playhead = ms; $('clock').textContent = fmtDateTime(ms); timeline.live = player.live; timeline.setPlayhead(ms); audio.tick(ms); highlightCurrentEvent(); updateHash(); },
+  onTime: (ms) => { state.playhead = ms; $('clock').textContent = fmtDateTime(ms); timeline.live = player.live; timeline.setPlayhead(ms); audio.tick(ms); highlightCurrentEvent(); },
   onNotice: (msg) => { const n = $('notice'); n.hidden = !msg; n.textContent = msg || ''; },
   onState: () => { $('playpause').innerHTML = video.paused ? '&#9654;' : '&#10074;&#10074;'; },
 });
@@ -34,10 +44,19 @@ async function loadCameras() {
   tabs.innerHTML = '';
   for (const c of state.cameras) {
     const b = document.createElement('button');
-    b.textContent = c.name;
+    b.textContent = c.display || c.name;   // label, editable in the config
+    b.dataset.camera = c.name;             // identity, used in links and queries
     b.className = c.name === state.camera ? 'active' : '';
     b.onclick = () => selectCamera(c.name);
     tabs.appendChild(b);
+  }
+  const sel = $('camFilter');
+  const want = ['', ...state.cameras.map(c => c.name)].join(',');
+  if (sel.dataset.built !== want) {
+    sel.dataset.built = want;
+    sel.innerHTML = '<option value="">all cameras</option>' +
+      state.cameras.map(c => `<option value="${c.name}">${c.display || c.name}</option>`).join('');
+    sel.value = state.camFilter;
   }
   renderStatus();
 }
@@ -55,46 +74,128 @@ function renderStatus() {
 async function loadDay() {
   if (!state.camera) return;
   const from = state.day, to = state.day + 24 * 3600e3;
-  const [segments, events] = await Promise.all([api.recordings(state.camera, from, to), api.events(state.camera, from, to)]);
-  state.segments = segments; state.events = events;
-  timeline.setData({ segments, events: visibleEvents() });
+
+  // The event pane always follows the selected camera; the timeline may show
+  // every camera, so they can be compared without switching back and forth.
+  // The event pane always covers every camera, so events are fetched for all
+  // of them; recordings are only needed for the rows the timeline draws.
+  const all = state.cameras.map(c => c.name);
+  const onTimeline = state.allCams ? all : [state.camera];
+  const loaded = await Promise.all(all.map(async (name) => {
+    const [segments, events] = await Promise.all([
+      onTimeline.includes(name) ? api.recordings(name, from, to) : Promise.resolve([]),
+      api.events(name, from, to),
+    ]);
+    return { name, segments, events };
+  }));
+
+  state.segments = (loaded.find(r => r.name === state.camera) || {}).segments || [];
+  state.events = loaded.flatMap(r => r.events);
+
+  timeline.currentCamera = state.camera;
+  timeline.setRows(loaded.filter(r => onTimeline.includes(r.name)).map(r => ({
+    camera: r.name,
+    display: cameraLabel(r.name),
+    segments: r.segments,
+    events: r.events.filter(ev => displayed(ev) && (!state.filter || (ev.target || '').split(',').includes(state.filter))),
+  })));
   renderEvents();
 }
 
+// Smart-rule events are recorded but not displayed: they duplicate the motion
+// events, whose thumbnails we generate ourselves from the recording.
+const SMART_TYPES = ['fielddetection', 'linedetection', 'regionentrance', 'regionexiting'];
+const displayed = (ev) => ev.type !== 'videoloss' && !SMART_TYPES.includes(ev.type);
+
 function visibleEvents() {
   return state.events.filter(ev => {
-    if (ev.type === 'videoloss') return false;
-    switch (state.filter) {
-      case 'human': case 'vehicle': return (ev.target || '').includes(state.filter);
-      default: return true;
-    }
+    if (!displayed(ev)) return false;
+    if (state.camFilter && ev.camera !== state.camFilter) return false;
+    if (!state.filter) return true;
+    // target is a comma-separated class list, e.g. "human,animal"
+    return (ev.target || '').split(',').includes(state.filter);
   });
+}
+
+const cameraLabel = (name) => {
+  const c = state.cameras.find(c => c.name === name);
+  return (c && c.display) || name;
+};
+
+const parseDetail = (ev) => { try { return JSON.parse(ev.detail || '{}'); } catch (e) { return {}; } };
+
+// Rows are reused across refreshes: rebuilding the list would reset its
+// scroll position and reload every thumbnail. Each event keeps its element,
+// which is only rewritten when that event's own content changes.
+const eventRows = new Map(); // event id -> { el, sig }
+
+const rowSig = (ev) => {
+  const d = parseDetail(ev);
+  return [ev.camera, ev.end_ms, ev.target, ev.snapshot, d.zoom || '', (d.pics || []).length].join('|');
+};
+
+function fillRow(el, ev, eager) {
+  el.dataset.id = ev.id;
+  const tags = (ev.target || '').split(',').filter(Boolean).map(t => `<span class="tag ${t}">${t}</span>`).join('')
+    || '<span class="tag">unclassified</span>';
+  const sub = subtitle(ev);
+  el.innerHTML = thumbHTML(ev, eager ? 'eager' : 'lazy') +
+    `<div class="meta"><div class="time">${fmtTime(ev.start_ms)}</div>` +
+    `<div class="cam">${cameraLabel(ev.camera)}</div>` +
+    (sub ? `<div class="type">${sub}</div>` : '') +
+    `<div>${tags}</div></div>`;
+  el.onclick = () => goToEvent(ev);
+  const th = el.querySelector('.thumb');
+  if (th) th.onclick = (e) => { e.stopPropagation(); openLightbox(ev); };
 }
 
 function renderEvents() {
   const list = $('eventlist');
   const evs = visibleEvents().slice().sort((a, b) => b.start_ms - a.start_ms);
-  list.innerHTML = '';
-  if (!evs.length) { list.innerHTML = '<div class="empty">No events on this day</div>'; return; }
+
+  if (!evs.length) {
+    if (!list.firstElementChild || !list.firstElementChild.classList.contains('empty')) {
+      list.innerHTML = '<div class="empty">No events on this day</div>';
+    }
+    eventRows.clear();
+    return;
+  }
+  const placeholder = list.querySelector('.empty');
+  if (placeholder) placeholder.remove();
+
+  // Walk the wanted order, creating, updating and moving only what differs.
+  let prev = null;
+  const wanted = new Set();
   evs.forEach((ev, i) => {
-    const el = document.createElement('div');
-    el.className = 'event ' + (ev.target || '').split(',')[0];
-    el.dataset.id = ev.id;
-    const tags = (ev.target || '').split(',').filter(Boolean).map(t => `<span class="tag ${t}">${t}</span>`).join('')
-      || '<span class="tag">unclassified</span>';
-    el.innerHTML = thumbHTML(ev, i < 30 ? 'eager' : 'lazy') +
-      `<div class="meta"><div class="time">${fmtTime(ev.start_ms)}</div><div class="type">${subtitle(ev)}</div><div>${tags}</div></div>`;
-    el.onclick = () => seekTo(ev.start_ms - 3000, { reveal: true });
-    const th = el.querySelector('.thumb');
-    if (th) th.onclick = (e) => { e.stopPropagation(); openLightbox(ev); };
-    list.appendChild(el);
+    wanted.add(ev.id);
+    let row = eventRows.get(ev.id);
+    if (!row) {
+      const el = document.createElement('div');
+      el.className = 'event';
+      row = { el, sig: null };
+      eventRows.set(ev.id, row);
+    }
+    const sig = rowSig(ev);
+    if (row.sig !== sig) {
+      fillRow(row.el, ev, i < 30);
+      row.sig = sig;
+      // className carries the target class, so reapply the current marker
+      row.el.className = 'event ' + (ev.target || '').split(',')[0] +
+        (ev.id === state.currentEventId ? ' current' : '');
+    }
+    const at = prev ? prev.nextElementSibling : list.firstElementChild;
+    if (at !== row.el) list.insertBefore(row.el, at);
+    prev = row.el;
   });
+
+  for (const [id, row] of eventRows) {
+    if (!wanted.has(id)) {
+      row.el.remove();
+      eventRows.delete(id);
+    }
+  }
   highlightCurrentEvent();
 }
-
-// ---- lightbox ----------------------------------------------------------
-
-const parseDetail = (ev) => { try { return JSON.parse(ev.detail || '{}'); } catch (e) { return {}; } };
 
 // Every picture the camera sent, flattened across the visible events, newest
 // first. The camera sends one per post, so a single event can have several.
@@ -102,7 +203,8 @@ function pictureList() {
   const out = [];
   for (const ev of visibleEvents()) {
     const d = parseDetail(ev);
-    const pics = (d.pics || []).length ? d.pics : (ev.snapshot ? [{ t: ev.start_ms, path: ev.snapshot }] : []);
+    const pics = (d.pics || []).length ? d.pics.slice() : (ev.snapshot ? [{ t: ev.start_ms, path: ev.snapshot }] : []);
+    if (d.zoom) pics.unshift({ t: ev.start_ms, path: d.zoom, zoom: true });
     pics.forEach((p, i) => out.push({ ev, pic: p, index: i, count: pics.length }));
   }
   // Newest event first, but pictures within an event in the order they were
@@ -123,7 +225,9 @@ function showLightbox(item, fallbackEv) {
   $('lightboxImg').innerHTML = item ? picHTML(ev, item.pic) : thumbHTML(ev);
   const dur = ev.end_ms ? `${Math.max(1, Math.round((ev.end_ms - ev.start_ms) / 1000))} s` : 'active';
   const cls = ev.target;
-  const which = item && item.count > 1 ? ` · picture ${item.index + 1}/${item.count}` : '';
+  const which = item && item.count > 1
+    ? (item.pic.zoom ? ' · zoomed from recording' : ` · picture ${item.index + (parseDetail(ev).zoom ? 0 : 1)}/${item.count - (parseDetail(ev).zoom ? 1 : 0)}`)
+    : '';
   const when = item && item.pic.t ? fmtDateTime(item.pic.t) : fmtDateTime(ev.start_ms);
   const type = isMotion(ev) ? '' : ` · ${prettyType(ev.type)}`;
   $('lightboxMeta').textContent = `${when}${type}${cls ? ' · ' + cls : ''} · ${dur}${which}`;
@@ -158,10 +262,9 @@ $('lightboxNext').onclick = () => lightboxStep(1);
 $('lightboxJump').onclick = () => {
   if (!lightboxAt) return;
   // jump to the moment of this picture, not just the start of the event
-  seekTo((lightboxAt.pic.t || lightboxAt.ev.start_ms) - 3000, { reveal: true });
+  goToEvent(lightboxAt.ev, lightboxAt.pic.t || lightboxAt.ev.start_ms);
   $('lightboxClose').click();
 };
-$('viewToggle').onclick = () => { const g = $('eventlist').classList.toggle('grid'); $('viewToggle').textContent = g ? 'list' : 'grid'; };
 
 // Snapshot with the first target rectangle of the event drawn over it as a
 // positioned element (coordinates are normalised, so this works at any size).
@@ -172,22 +275,26 @@ function picHTML(ev, pic) {
 }
 
 function thumbHTML(ev, loading = 'eager') {
-  if (!ev.snapshot) return '<div class="noimg">no snapshot</div>';
-  const n = (parseDetail(ev).pics || []).length;
+  const d = parseDetail(ev);
+  // the zoomed crop is cut from the recording at full resolution; fall back
+  // to the camera's own wide alarm picture until it has been generated
+  const src = d.zoom || ev.snapshot;
+  if (!src) return '<div class="noimg">no snapshot</div>';
+  const n = (d.pics || []).length;
   const badge = n > 1 ? `<span class="piccount">${n}</span>` : '';
   const title = n > 1 ? `Click to browse ${n} pictures` : 'Click to enlarge';
-  return `<span class="thumb" title="${title}"><img loading="${loading}" src="/snapshots/${ev.snapshot.replace(/^snapshots\//, '')}" alt="">${badge}</span>`;
+  return `<span class="thumb" title="${title}"><img loading="${loading}" src="/snapshots/${src.replace(/^snapshots\//, '')}" alt="">${badge}</span>`;
 }
 
-// Every event is a motion detection now, so the type name is noise; lead with
-// duration and how many detection pictures the camera sent. Anything that is
-// not a motion event (tamper, scene change) still names itself.
+// Tiles are small, so they carry only what distinguishes one event from
+// another: the camera, the class and the time. Duration lives in the lightbox
+// where there is room, and the picture count is already on the thumbnail as a
+// badge. Anything that is not a motion event (tamper, scene change) still
+// names itself, since that is genuinely unusual.
 function subtitle(ev) {
   const bits = [];
   if (!isMotion(ev)) bits.push(prettyType(ev.type));
-  bits.push(ev.end_ms ? `${Math.max(1, Math.round((ev.end_ms - ev.start_ms) / 1000))} s` : 'active');
-  const n = (parseDetail(ev).pics || []).length;
-  if (n > 1) bits.push(`${n} pictures`);
+  if (!ev.end_ms) bits.push('active');
   return bits.join(' · ');
 }
 
@@ -202,9 +309,11 @@ function highlightCurrentEvent() {
   const id = cur ? cur.id : null;
   if (id === state.currentEventId) return;
   state.currentEventId = id;
-  for (const el of document.querySelectorAll('.event')) el.classList.toggle('current', Number(el.dataset.id) === id);
-  const el = id && document.querySelector(`.event[data-id="${id}"]`);
-  if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  // Mark the event under the playhead, but never scroll the list to it:
+  // that would fight anyone browsing while playback runs.
+  for (const row of eventRows.values()) {
+    row.el.classList.toggle('current', Number(row.el.dataset.id) === id);
+  }
 }
 
 function showTooltip(h) {
@@ -214,7 +323,9 @@ function showTooltip(h) {
   let html = `<div>${fmtDateTime(h.ms)}</div>`;
   if (h.event) {
     const ev = h.event;
-    html += `<div style="color:${eventColor(ev)}">${prettyType(ev.type)} ${ev.target || ''} · ${fmtTime(ev.start_ms)}${ev.end_ms ? '–' + fmtTime(ev.end_ms) : ''}</div>`;
+    const cam = h.camera && h.camera !== state.camera
+      ? `<div style="color:var(--muted)">${(state.cameras.find(c => c.name === h.camera) || {}).display || h.camera}</div>` : '';
+    html += cam + `<div style="color:${eventColor(ev)}">${prettyType(ev.type)} ${ev.target || ''} · ${fmtTime(ev.start_ms)}${ev.end_ms ? '–' + fmtTime(ev.end_ms) : ''}</div>`;
     if (ev.snapshot) html += thumbHTML(ev);
   }
   tip.innerHTML = html;
@@ -230,15 +341,30 @@ function showTooltip(h) {
 
 // ---- actions -----------------------------------------------------------
 
-async function selectCamera(name) {
+async function selectCamera(name, { keepPosition = true } = {}) {
+  if (state.camera === name) return;
+  // Carry the viewing position across, so switching cameras shows the same
+  // moment from another angle rather than dumping you back at the start.
+  const wasLive = player.live;
+  const at = state.playhead;
+
+  eventRows.clear();
+  $('eventlist').innerHTML = '';
+  videoZoom.reset();   // a zoom is framed for one camera's view
   state.camera = name;
   player.setCamera(name);
-  for (const b of $('cameras').children) b.classList.toggle('active', b.textContent === name);
+  for (const b of $('cameras').children) b.classList.toggle('active', b.dataset.camera === name);
   await loadDay();
   renderStatus();
+
+  if (!keepPosition) return;
+  if (wasLive) await goLive();
+  else if (at != null) await seekTo(at, { reveal: true });
+  else updateHash();
 }
 
 function setDay(ms) {
+  if (dayStart(ms) !== state.day) { eventRows.clear(); $('eventlist').innerHTML = ''; }
   state.day = dayStart(ms);
   $('date').value = isoDate(state.day);
   const now = Date.now();
@@ -258,14 +384,24 @@ function zoomTimeline(factor) {
   timeline.setView(center - span / 2, center + span / 2);
 }
 
+// Every route to an event goes through here: the pane covers all cameras, so
+// jumping to one must bring its camera with it.
+async function goToEvent(ev, at) {
+  if (ev.camera && ev.camera !== state.camera) await selectCamera(ev.camera, { keepPosition: false });
+  await seekTo((at != null ? at : ev.start_ms) - 3000, { reveal: true });
+  state.steppedEventId = ev.id;
+}
+
 // reveal: scroll the timeline to show the target. Used when jumping to an
 // event, which may be outside the part of the timeline being looked at.
 async function seekTo(ms, { reveal = false } = {}) {
   ms = Math.round(ms);
+  state.steppedEventId = null;   // goToEvent sets it again; other seeks clear it
   $('live').classList.remove('on');
   if (dayStart(ms) !== state.day) setDay(ms);
   if (reveal) timeline.reveal(ms);
   await player.seek(ms);
+  updateHash();
 }
 
 async function goLive() {
@@ -273,18 +409,40 @@ async function goLive() {
   if (dayStart(Date.now()) !== state.day) setDay(Date.now());
   timeline.reveal(Date.now());
   await player.liveSeek();
+  updateHash();
 }
 
+// Stepping walks the list by position, not by clock. Arriving at an event
+// puts the playhead a few seconds *before* it starts, so stepping by time
+// would find the same event again and again.
 function stepEvent(dir) {
-  const evs = visibleEvents().sort((a, b) => a.start_ms - b.start_ms);
-  const t = state.playhead || Date.now();
-  const ev = dir > 0 ? evs.find(e => e.start_ms > t + 1000) : [...evs].reverse().find(e => e.start_ms < t - 4000);
-  if (ev) seekTo(ev.start_ms - 3000, { reveal: true });
+  const evs = visibleEvents().slice().sort((a, b) => a.start_ms - b.start_ms);
+  if (!evs.length) return;
+
+  const t = state.playhead;
+  const at = state.steppedEventId != null ? evs.findIndex(e => e.id === state.steppedEventId) : -1;
+  // Once playback has run well past the event we stepped to, the playhead is
+  // the better guide again.
+  const stillThere = at >= 0 && t != null &&
+    t >= evs[at].start_ms - 10e3 && t <= (evs[at].end_ms || evs[at].start_ms) + 10e3;
+
+  const ev = stillThere
+    ? evs[at + dir]
+    // Fallback after a manual seek: nearest event either side of the
+    // playhead, skipping only one we are essentially sitting on.
+    : (dir > 0 ? evs.find(e => e.start_ms > (t || Date.now()) + 200)
+               : [...evs].reverse().find(e => e.start_ms < (t || Date.now()) - 200));
+  if (ev) goToEvent(ev);
 }
 
+// The address bar records where you chose to be, so it is updated on
+// deliberate navigation only -- never from playback, which would rewrite it
+// several times a second and make the URL impossible to copy.
 function updateHash() {
-  if (state.playhead == null || player.live) return;
-  const h = `#cam=${encodeURIComponent(state.camera)}&t=${Math.round(state.playhead)}`;
+  if (!state.camera) return;
+  const h = player.live || state.playhead == null
+    ? `#cam=${encodeURIComponent(state.camera)}&live=1`
+    : `#cam=${encodeURIComponent(state.camera)}&t=${Math.round(state.playhead)}`;
   if (location.hash !== h) history.replaceState(null, '', h);
 }
 
@@ -297,7 +455,17 @@ $('rate').onchange = (e) => player.setRate(Number(e.target.value));
 $('live').onclick = goLive;
 $('prevEvent').onclick = () => stepEvent(-1);
 $('nextEvent').onclick = () => stepEvent(1);
-$('filter').onchange = (e) => { state.filter = e.target.value; timeline.setData({ events: visibleEvents() }); renderEvents(); };
+$('filter').onchange = (e) => { state.filter = e.target.value; loadDay(); };
+$('camFilter').onchange = (e) => { state.camFilter = e.target.value; renderEvents(); };
+const videoZoom = new VideoZoom(document.querySelector('.video-wrap'), video, {
+  onChange: (z) => {
+    const b = $('zoomReset');
+    b.hidden = z === 1;
+    b.textContent = `${z.toFixed(1)}\u00d7`;
+  },
+});
+$('zoomReset').onclick = () => videoZoom.reset();
+
 const audio = new AudioPlayer(player);
 $('audio').onchange = (e) => audio.setEnabled(e.target.checked);
 video.addEventListener('seeking', () => audio.flush());
@@ -306,6 +474,7 @@ $('prevDay').onclick = () => setDay(state.day - 12 * 3600e3);
 $('nextDay').onclick = () => setDay(state.day + 36 * 3600e3);
 $('today').onclick = () => setDay(Date.now());
 $('fitDay').onclick = () => timeline.setView(state.day, state.day + 24 * 3600e3);
+$('allCams').onchange = (e) => { state.allCams = e.target.checked; loadDay(); };
 $('zoomIn').onclick = () => zoomTimeline(0.5);
 $('zoomOut').onclick = () => zoomTimeline(2);
 $('date').onchange = (e) => { const [y, m, d] = e.target.value.split('-').map(Number); if (y) setDay(new Date(y, m - 1, d).getTime()); };
@@ -337,8 +506,8 @@ window.addEventListener('unhandledrejection', (e) => { const n = $('notice'); n.
   if (!cam) { $('notice').hidden = false; $('notice').textContent = 'No cameras configured'; return; }
   const t = Number(params.get('t'));
   setDay(t || Date.now());
-  await selectCamera(cam);
-  if (t) await seekTo(t, { reveal: true }); else await goLive();
+  await selectCamera(cam, { keepPosition: false });
+  if (t && !params.get('live')) await seekTo(t, { reveal: true }); else await goLive();
   setInterval(async () => {
     await loadCameras().catch(() => {});
     if (state.day === dayStart(Date.now())) await loadDay().catch(() => {});

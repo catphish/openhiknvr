@@ -114,6 +114,11 @@ export class Player {
 
   async openSource(seg, gen) {
     this.queue = [];
+    // Assigning a new src closes the previous MediaSource, which makes its
+    // SourceBuffer unusable immediately. Drop the reference first, so nothing
+    // appends to a dead buffer during the wait for sourceopen.
+    this.sb = null;
+    this.ms = null;
     this.epoch = Math.floor(seg.start_ms / 3600e3) * 3600e3 - 3600e3; // an hour before the segment's hour
     const type = `video/mp4; codecs="${seg.codec}"`;
     if (!('MediaSource' in window) || !MediaSource.isTypeSupported(type)) {
@@ -181,7 +186,7 @@ export class Player {
       if (gen !== this.gen) return;
       this.cur = { seg: next, frags, nextIdx: 0, exhausted: false };
     } finally {
-      if (gen === this.gen) this.feeding = false;
+      this.feeding = false;
     }
   }
 
@@ -192,7 +197,14 @@ export class Player {
 
   pump() {
     const sb = this.sb;
-    if (!sb || sb.updating || !this.queue.length) { this.afterAppend(); return; }
+    if (!sb || !this.ms || this.ms.readyState !== 'open') {
+      // Anything queued belongs to a source that no longer exists; appending
+      // it to the next one would feed it media with no initialisation segment.
+      this.queue.length = 0;
+      this.afterAppend();
+      return;
+    }
+    if (sb.updating || !this.queue.length) { this.afterAppend(); return; }
     const item = this.queue.shift();
     try {
       if (sb.timestampOffset !== item.offset) sb.timestampOffset = item.offset;
@@ -201,6 +213,10 @@ export class Player {
       if (e.name === 'QuotaExceededError') {
         this.queue.unshift(item);
         this.evict(true);
+      } else if (e.name === 'InvalidStateError') {
+        // The source was replaced underneath us, by a seek or a camera
+        // change. The queued bytes belong to the old one; drop them.
+        this.queue.length = 0;
       } else {
         console.error('append', e);
         this.onNotice(`Append failed: ${e.message}`);
@@ -220,7 +236,7 @@ export class Player {
 
   evict(aggressive) {
     const sb = this.sb;
-    if (!sb || sb.updating || !sb.buffered.length) return;
+    if (!sb || !this.ms || this.ms.readyState !== 'open' || sb.updating || !sb.buffered.length) return;
     const t = this.video.currentTime;
     const keep = aggressive ? 10 : BEHIND_KEEP_S;
     const start = sb.buffered.start(0);

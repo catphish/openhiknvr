@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -328,4 +329,39 @@ func (s *Store) Cameras(ctx context.Context) []string {
 		}
 	}
 	return out
+}
+
+// SetZoom records the zoomed-thumbnail path inside an event's detail JSON.
+func (s *Store) SetZoom(id int64, path string) error {
+	_, err := s.db.Exec(`UPDATE events SET detail=json_set(CASE WHEN json_valid(detail) THEN detail ELSE '{}' END,'$.zoom',?) WHERE id=?`, path, id)
+	return err
+}
+
+// EventsWithoutZoom returns completed events of the given types that have no
+// zoomed thumbnail yet, oldest first.
+func (s *Store) EventsWithoutZoom(ctx context.Context, camera string, types []string) ([]Event, error) {
+	q := `SELECT id,camera,start_ms,end_ms,type,target,detail,snapshot FROM events
+	      WHERE camera=? AND end_ms>0 AND json_extract(detail,'$.zoom') IS NULL`
+	args := []any{camera}
+	if len(types) > 0 {
+		q += ` AND type IN (` + strings.Repeat("?,", len(types)-1) + `?)`
+		for _, t := range types {
+			args = append(args, t)
+		}
+	}
+	q += ` ORDER BY start_ms`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.Camera, &e.StartMS, &e.EndMS, &e.Type, &e.Target, &e.Detail, &e.Snapshot); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }

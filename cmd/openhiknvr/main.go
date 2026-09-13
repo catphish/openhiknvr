@@ -21,6 +21,7 @@ import (
 
 func main() {
 	cfgPath := flag.String("config", "config.toml", "path to config file")
+	backfill := flag.Bool("backfill-zooms", false, "generate zoomed thumbnails for past events, then exit")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)
@@ -41,6 +42,15 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if *backfill {
+		for _, cam := range cfg.Cameras {
+			if err := events.New(cam, st, cfg.StorageDir).BackfillZooms(ctx); err != nil {
+				log.Fatalf("backfill: %v", err)
+			}
+		}
+		return
+	}
 
 	var wg sync.WaitGroup
 	recorders := map[string]*recorder.Recorder{}

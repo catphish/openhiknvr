@@ -25,6 +25,7 @@
     <div class="video-wrap">
       <video id="video" muted playsinline></video>
       <div id="clock" class="clock">--:--:--</div>
+      <button id="zoomReset" class="zoombadge" title="Reset zoom (or double-click the video)" hidden>1&times;</button>
       <div id="notice" class="notice" hidden></div>
     </div>
     <div class="controls">
@@ -46,6 +47,7 @@
       <button id="zoomOut" title="Zoom timeline out">&minus;</button>
       <button id="zoomIn" title="Zoom timeline in">+</button>
       <button id="fitDay" title="Show the whole day">24h</button>
+      <label class="check" title="Show every camera on the timeline"><input type="checkbox" id="allCams"> all cameras</label>
       <button id="live" class="live">LIVE</button>
     </div>
     <canvas id="timeline" tabindex="0"></canvas>
@@ -54,9 +56,8 @@
 
   <aside class="events">
     <div class="events-head">
-      <span>Events</span>
-      <button id="viewToggle" title="Switch between list and picture grid">grid</button>
-      <select id="filter">
+      <select id="camFilter" title="Which camera's events to show"><option value="">all cameras</option></select>
+      <select id="filter" title="Which kind of target to show">
         <option value="">all</option>
         <option value="human">human</option>
         <option value="vehicle">vehicle</option>

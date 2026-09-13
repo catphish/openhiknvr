@@ -32,9 +32,88 @@ go build -o bin/openhiknvr ./cmd/openhiknvr
 # open http://localhost:8080/
 ```
 
-`scripts/dev.sh restart` builds and restarts a background instance during
-development; set `web_dir = "./internal/web/static"` in `config.toml` to serve
-the UI from disk so edits show on reload.
+### Development
+
+`scripts/dev.sh` builds and runs it in the background:
+
+```sh
+scripts/dev.sh restart    # rebuild and restart
+scripts/dev.sh stop
+scripts/dev.sh status
+scripts/dev.sh log 50     # tail the log
+```
+
+Set `web_dir = "./internal/web/static"` in `config.toml` to serve the UI from
+disk, so edits appear on reload without rebuilding. Changes to Go code need a
+`restart`; changes to HTML, CSS or JS do not.
+
+### Running it for real
+
+`scripts/dev.sh` is unsupervised: nothing restarts it after a crash or a
+reboot. For a permanent install, use a service manager. Units for systemd and
+OpenRC are in `scripts/`; both restart the recorder automatically, because a
+camera or network fault should never end recording for good.
+
+The layout both assume:
+
+| Path | Contents |
+|---|---|
+| `/opt/openhiknvr/bin/openhiknvr` | the binary |
+| `/etc/openhiknvr/config.toml` | config, including camera passwords |
+| `/var/lib/openhiknvr` | recordings and `index.db` |
+
+```sh
+sudo useradd --system --home-dir /var/lib/openhiknvr --shell /usr/sbin/nologin openhiknvr
+sudo mkdir -p /opt/openhiknvr/bin /etc/openhiknvr /var/lib/openhiknvr
+sudo install -m 755 bin/openhiknvr /opt/openhiknvr/bin/openhiknvr
+sudo install -m 640 -o root -g openhiknvr config.toml /etc/openhiknvr/config.toml
+sudo chown -R openhiknvr:openhiknvr /var/lib/openhiknvr
+```
+
+Set `storage_dir = "/var/lib/openhiknvr"` in that config — an **absolute**
+path, so the recordings never depend on the working directory.
+
+#### systemd
+
+```sh
+sudo install -m 644 scripts/openhiknvr.service /etc/systemd/system/openhiknvr.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now openhiknvr
+sudo systemctl restart openhiknvr
+systemctl status openhiknvr
+journalctl -u openhiknvr -f          # logs
+sudo systemctl edit openhiknvr       # override paths without editing the unit
+```
+
+The unit is hardened (`ProtectSystem=strict`, `ProtectHome`, `PrivateDevices`,
+a restricted set of address families) and may write only to
+`/var/lib/openhiknvr`. Two consequences worth knowing:
+
+* If `storage_dir` is anywhere else, add it to `ReadWritePaths=`.
+* `ProtectHome=yes` means a `storage_dir` under `/home` will not work. Either
+  move it, or set `ProtectHome=no`.
+
+To listen on a port below 1024, add
+`AmbientCapabilities=CAP_NET_BIND_SERVICE`; the default `:8080` needs nothing.
+
+#### OpenRC
+
+```sh
+sudo install -m 755 scripts/openhiknvr.initd /etc/init.d/openhiknvr
+sudo install -m 644 scripts/openhiknvr.confd /etc/conf.d/openhiknvr
+sudo $EDITOR /etc/conf.d/openhiknvr        # user, directory, log path
+sudo rc-update add openhiknvr default
+sudo rc-service openhiknvr start
+sudo rc-service openhiknvr restart
+sudo rc-service openhiknvr status
+```
+
+It runs under `supervise-daemon`, and logs to `/var/log/openhiknvr.log`.
+
+Nothing here needs root, and the process holds camera credentials, so run it
+as an unprivileged user either way. Recordings and the index are
+self-contained under `storage_dir`, so the service can be stopped and started
+at will; recording resumes in a new segment.
 
 ## How it works
 

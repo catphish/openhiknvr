@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+# OpenRC service for openhiknvr.
+#
+# Install:
+#   sudo install -m 755 scripts/openhiknvr.initd /etc/init.d/openhiknvr
+#   sudo install -m 644 scripts/openhiknvr.confd /etc/conf.d/openhiknvr
+#   sudo rc-update add openhiknvr default
+#   sudo rc-service openhiknvr start
+
+name="openhiknvr"
+description="Records Hikvision cameras and serves the playback web UI"
+
+: ${openhiknvr_user:=root}
+: ${openhiknvr_dir:=/opt/openhiknvr}
+: ${openhiknvr_config:=${openhiknvr_dir}/config.toml}
+: ${openhiknvr_log:=/var/log/openhiknvr.log}
+
+# supervise-daemon keeps the recorder running: it restarts on a crash, which
+# matters because a camera or network fault should never end recording.
+supervisor=supervise-daemon
+command="${openhiknvr_dir}/bin/openhiknvr"
+command_args="-config ${openhiknvr_config}"
+command_user="${openhiknvr_user}"
+# The config's storage_dir may be relative, so run from the install directory.
+directory="${openhiknvr_dir}"
+output_log="${openhiknvr_log}"
+error_log="${openhiknvr_log}"
+respawn_delay=5
+respawn_max=0
+
+depend() {
+	need net
+	after firewall
+}

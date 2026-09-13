@@ -11,8 +11,14 @@ import (
 )
 
 // Camera describes one camera to record.
+//
+// Name is the camera's permanent identifier: it keys the database, names the
+// directories on disk and appears in links, so it must never change once a
+// camera has recorded anything. DisplayName is what people see and can be
+// edited freely.
 type Camera struct {
 	Name            string `toml:"name"`
+	DisplayName     string `toml:"display_name"`
 	Host            string `toml:"host"`
 	User            string `toml:"user"`
 	Pass            string `toml:"pass"`
@@ -25,6 +31,21 @@ type Camera struct {
 	RecordAudio     *bool  `toml:"record_audio"`
 	SnapshotWidth   int    `toml:"snapshot_width"`
 	SnapshotHeight  int    `toml:"snapshot_height"`
+	OSDMask         string `toml:"osd_mask"`
+}
+
+// OSDRect returns the region ignored when locating motion, as fractions of
+// the frame. The camera's burned-in timestamp changes every second, so it
+// registers as motion; everything inside this rectangle is skipped. An empty
+// string disables masking.
+func (c *Camera) OSDRect() (x, y, w, h float64, ok bool) {
+	if c.OSDMask == "" {
+		return 0, 0, 0, 0, false
+	}
+	if _, err := fmt.Sscanf(c.OSDMask, "%f,%f,%f,%f", &x, &y, &w, &h); err != nil {
+		return 0, 0, 0, 0, false
+	}
+	return x, y, w, h, w > 0 && h > 0
 }
 
 // Config is the top-level configuration.
@@ -65,7 +86,10 @@ func Load(path string) (*Config, error) {
 	for i := range c.Cameras {
 		cam := &c.Cameras[i]
 		if !nameRe.MatchString(cam.Name) {
-			return nil, fmt.Errorf("camera %d: invalid name %q", i, cam.Name)
+			return nil, fmt.Errorf("camera %d: invalid name %q (identifier: lowercase letters, digits, - and _)", i, cam.Name)
+		}
+		if cam.DisplayName == "" {
+			cam.DisplayName = cam.Name
 		}
 		if seen[cam.Name] {
 			return nil, fmt.Errorf("duplicate camera name %q", cam.Name)
@@ -95,6 +119,14 @@ func Load(path string) (*Config, error) {
 		}
 		if cam.SnapshotWidth == 0 && cam.SnapshotHeight == 0 {
 			cam.SnapshotWidth, cam.SnapshotHeight = 1920, 1080
+		}
+		if cam.OSDMask == "" {
+			// default covers the top-left timestamp overlay, measured at
+			// x 0.065..0.410, y 0.004..0.125 on a DS-2CD2387G3
+			cam.OSDMask = "0,0,0.45,0.15"
+		}
+		if _, _, _, _, ok := cam.OSDRect(); !ok && cam.OSDMask != "none" {
+			return nil, fmt.Errorf("camera %q: bad osd_mask %q, want \"x,y,w,h\" or \"none\"", cam.Name, cam.OSDMask)
 		}
 		// allow ${ENV} in password so secrets can stay out of the file
 		cam.Pass = os.ExpandEnv(cam.Pass)

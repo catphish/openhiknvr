@@ -1,0 +1,14 @@
+# Configuration for the openhiknvr service (/etc/conf.d/openhiknvr).
+
+# User to run as. Needs read access to the config and write access to
+# storage_dir; it does not need root.
+#openhiknvr_user="charlie"
+
+# Where the binary, config and (by default) recordings live.
+#openhiknvr_dir="/opt/openhiknvr"
+
+# Config file, if not ${openhiknvr_dir}/config.toml.
+#openhiknvr_config="/etc/openhiknvr/config.toml"
+
+# Where stdout and stderr are written.
+#openhiknvr_log="/var/log/openhiknvr.log"
