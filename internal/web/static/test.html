@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>openhiknvr – HEVC MSE test</title>
+<style>
+ body{font:14px system-ui,sans-serif;margin:16px;background:#111;color:#ddd}
+ video{width:100%;max-width:960px;background:#000;display:block;margin:12px 0}
+ pre{background:#222;padding:8px;white-space:pre-wrap}
+ .ok{color:#6c6}.bad{color:#e66}
+</style>
+<h1>HEVC MediaSource test</h1>
+<pre id="support"></pre>
+<video id="v" controls muted autoplay></video>
+<pre id="log"></pre>
+<script>
+const log = (...a) => { document.getElementById('log').textContent += a.join(' ') + '\n'; };
+const codecs = ['hvc1.1.2.H150.80','hvc1.1.6.L150.B0','hev1.1.6.L150.B0','hvc1.1.6.H150.B0','hvc1.2.4.L153.B0','avc1.640028'];
+let sup = `userAgent: ${navigator.userAgent}\n`;
+for (const c of codecs) {
+  const t = `video/mp4; codecs="${c}"`;
+  const ok = window.MediaSource && MediaSource.isTypeSupported(t);
+  sup += `${ok ? 'YES' : 'no '}  ${t}\n`;
+}
+document.getElementById('support').textContent = sup;
+
+(async () => {
+  const cams = await (await fetch('/api/cameras')).json();
+  if (!cams.length) return log('no cameras');
+  const cam = cams[0].name;
+  const now = Date.now();
+  const segs = await (await fetch(`/api/recordings?camera=${cam}&from=${now-6*3600e3}&to=${now+3600e3}`)).json();
+  if (!segs.length) return log('no recordings in the last 6h');
+  const seg = segs[segs.length-1];
+  log('segment', JSON.stringify(seg));
+  const frags = await (await fetch(`/api/segments/${seg.id}/fragments`)).json();
+  log(`${frags.length} fragments, ${frags.filter(f=>f.keyframe).length} keyframe fragments`);
+  const type = `video/mp4; codecs="${seg.codec}"`;
+  if (!MediaSource.isTypeSupported(type)) return log('MSE does not support', type);
+  const v = document.getElementById('v');
+  const ms = new MediaSource();
+  v.src = URL.createObjectURL(ms);
+  await new Promise(r => ms.addEventListener('sourceopen', r, {once:true}));
+  const sb = ms.addSourceBuffer(type);
+  sb.mode = 'segments';
+  const append = async (buf) => { sb.appendBuffer(buf); await new Promise((r,j) => { sb.addEventListener('updateend', r, {once:true}); sb.addEventListener('error', j, {once:true}); }); };
+  const init = await (await fetch(`/media/${seg.id}/init`)).arrayBuffer();
+  log('init bytes', init.byteLength);
+  await append(init);
+  // start from the last keyframe fragment that leaves ~20s to play
+  let start = 0;
+  for (let i = frags.length-1; i >= 0; i--) if (frags[i].keyframe && frags[frags.length-1].start_ms - frags[i].start_ms >= 20000) { start = i; break; }
+  const end = frags.length-1;
+  const f0 = frags[start];
+  sb.timestampOffset = (f0.start_ms - seg.start_ms)/1000 - f0.tfdt/seg.timescale;
+  const t0 = performance.now();
+  const data = await (await fetch(`/media/${seg.id}/frags?from=${frags[start].seq}&to=${frags[end].seq}`)).arrayBuffer();
+  log(`fetched frags ${frags[start].seq}..${frags[end].seq}: ${data.byteLength} bytes in ${(performance.now()-t0).toFixed(0)}ms`);
+  await append(data);
+  log('buffered:', [...Array(sb.buffered.length).keys()].map(i => `${sb.buffered.start(i).toFixed(2)}-${sb.buffered.end(i).toFixed(2)}`).join(', '));
+  v.currentTime = sb.buffered.start(0);
+  v.addEventListener('error', () => log('video error', v.error && v.error.code, v.error && v.error.message));
+  v.addEventListener('playing', () => log('playing', v.videoWidth+'x'+v.videoHeight));
+  v.play().catch(e => log('play():', e.message));
+})().catch(e => log('ERR', e));
+</script>

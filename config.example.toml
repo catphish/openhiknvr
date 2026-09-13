@@ -1,0 +1,30 @@
+# openhiknvr configuration. Copy to config.toml and edit.
+
+# Where recordings and the index database live.
+storage_dir = "./recordings"
+
+# HTTP listen address for the web UI / API.
+listen = ":8080"
+
+# Serve the web UI from a directory instead of the embedded copy (development).
+# web_dir = "./internal/web/static"
+
+# Delete the oldest recordings when the storage volume has less than this
+# many GiB free, or when a segment is older than retention_days (0 = never).
+min_free_gib = 20
+retention_days = 0
+
+[[camera]]
+name = "front"                  # used in paths and the UI; [a-z0-9_-] only
+host = "192.168.1.64"           # IP or hostname
+user = "admin"
+pass = "secret"
+# rtsp_path = "/Streaming/Channels/101"   # default: main stream
+# rtsp_port = 554
+# http_port = 80
+# rtsp_tunnel = false   # tunnel RTSP over HTTP (port http_port) if 554 is blocked
+# segment_minutes = 10  # length of each recording file
+# fragment_seconds = 1  # fMP4 fragment (moof) length; also cut at every keyframe
+# record_audio = true
+# snapshot_width = 1920   # size of the JPEG the camera is asked for on each event
+# snapshot_height = 1080  # (0/0 = native resolution)

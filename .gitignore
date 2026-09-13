@@ -1,0 +1,7 @@
+.env
+/recordings/
+/bin/
+*.log
+config.toml
+config.fake.toml
+/recordings-fake/

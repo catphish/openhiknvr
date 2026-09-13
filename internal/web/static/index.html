@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>openhiknvr</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div id="cameras" class="tabs"></div>
+  <div class="spacer"></div>
+  <div class="daynav">
+    <button id="prevDay" title="Previous day">&#9664;</button>
+    <input type="date" id="date">
+    <button id="nextDay" title="Next day">&#9654;</button>
+    <button id="today">Today</button>
+  </div>
+  <div class="spacer"></div>
+  <div id="status" class="status"></div>
+</header>
+
+<main>
+  <section class="player">
+    <div class="video-wrap">
+      <video id="video" muted playsinline></video>
+      <div id="clock" class="clock">--:--:--</div>
+      <div id="notice" class="notice" hidden></div>
+    </div>
+    <div class="controls">
+      <button id="back10" title="Back 10 s">&#8635; 10</button>
+      <button id="playpause" title="Play/pause">&#9654;</button>
+      <button id="fwd10" title="Forward 10 s">10 &#8634;</button>
+      <select id="rate">
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="4">4×</option>
+        <option value="8">8×</option>
+      </select>
+      <button id="prevEvent" title="Previous event">&#9664;&#9679;</button>
+      <button id="nextEvent" title="Next event">&#9679;&#9654;</button>
+      <label class="check"><input type="checkbox" id="audio"> audio</label>
+      <div class="spacer"></div>
+      <button id="zoomOut" title="Zoom timeline out">&minus;</button>
+      <button id="zoomIn" title="Zoom timeline in">+</button>
+      <button id="fitDay" title="Show the whole day">24h</button>
+      <button id="live" class="live">LIVE</button>
+    </div>
+    <canvas id="timeline" tabindex="0"></canvas>
+    <div id="tooltip" class="tooltip" hidden></div>
+  </section>
+
+  <aside class="events">
+    <div class="events-head">
+      <span>Events</span>
+      <button id="viewToggle" title="Switch between list and picture grid">grid</button>
+      <select id="filter">
+        <option value="">all</option>
+        <option value="human">human</option>
+        <option value="vehicle">vehicle</option>
+        <option value="animal">animal</option>
+      </select>
+    </div>
+    <div id="eventlist" class="eventlist"></div>
+  </aside>
+</main>
+
+<div id="lightbox" class="lightbox" hidden>
+  <div class="lightbox-inner">
+    <div id="lightboxImg" class="lightbox-img"></div>
+    <div id="lightboxStrip" class="lightbox-strip" hidden></div>
+    <div class="lightbox-bar">
+      <span id="lightboxMeta"></span>
+      <div class="spacer"></div>
+      <button id="lightboxPrev" title="Previous picture (left arrow)">&#9664;</button>
+      <button id="lightboxNext" title="Next picture (right arrow)">&#9654;</button>
+      <button id="lightboxJump">Jump to video</button>
+      <button id="lightboxClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ?delay=ms holds the load event (used for headless screenshots during development)
+  (function () { const d = new URLSearchParams(location.search).get('delay'); if (d) { const i = new Image(); i.src = '/api/debug/delay?ms=' + d; i.hidden = true; document.body.appendChild(i); } })();
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
