@@ -67,14 +67,31 @@ export class AudioPlayer {
       if (Date.now() - this.lastSegFetch > 2000 || !this.segments.some(s => s.start_ms <= from && s.end_ms >= to)) {
         this.segments = await api.recordings(camera, from - 60e3, to + 60e3, 'audio');
         this.lastSegFetch = Date.now();
+        // forget segments that have fallen out of range, so the fragment
+        // lists below do not accumulate for a whole session
+        for (const id of [...this.segCache.keys()]) {
+          if (!this.segments.some(s => s.id === id)) this.segCache.delete(id);
+        }
       }
       for (const seg of this.segments) {
         if (seg.end_ms < from || seg.start_ms > to) continue;
         let entry = this.segCache.get(seg.id);
-        if (!entry || (!seg.complete && Date.now() - entry.at > 1000)) {
-          const frags = await api.fragments(seg.id, from - 1000, to + 1000);
-          entry = { seg, frags, at: Date.now() };
+        if (!entry) {
+          // The whole segment's fragment list, as the video player does.
+          // Caching only the fragments under the lookahead window silences
+          // playback a few seconds in: a complete segment's entry is never
+          // refreshed, so once the window moves past those fragments there is
+          // nothing left to schedule and nothing to trigger another fetch.
+          entry = { seg, frags: await api.fragments(seg.id), at: Date.now() };
           this.segCache.set(seg.id, entry);
+        } else if (!seg.complete && Date.now() - entry.at > 1000) {
+          // still being written: append whatever has landed since
+          const last = entry.frags[entry.frags.length - 1];
+          const since = last ? last.start_ms + last.duration_ms : seg.start_ms;
+          const more = await api.fragments(seg.id, since, since + 3600e3);
+          entry.frags.push(...more.filter(f => !last || f.seq > last.seq));
+          entry.seg = seg;
+          entry.at = Date.now();
         }
         const need = entry.frags.filter(f => f.start_ms + f.duration_ms > from && f.start_ms < to && !this.scheduled.has(`${seg.id}/${f.seq}`));
         if (!need.length) continue;
